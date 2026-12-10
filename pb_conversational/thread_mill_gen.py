@@ -50,6 +50,9 @@ import math
 H_FACTOR = math.sqrt(3) / 2.0
 MINOR_INT_FACTOR = 1.082532            # D1 = D - 1.082532 P   (internal minor diameter) = D - 5/4 H
 MINOR_EXT_FACTOR = 1.226869            # d3 = d - 1.226869 P   (external minor/root diameter, ISO)
+MAX_PECKS = 500                        # more pecks than this is a typo in the peck fields, not a real hole
+MAX_TURNS = 1000                       # thread length / pitch, same idea
+ARC_MIN = 0.001                        # smaller radii print as I0 J0 at 4 decimals and LinuxCNC rejects them
 
 
 # ---------------------------------------------------------------- standard threads
@@ -225,10 +228,10 @@ def drill_tip_z(p):
 
 
 def drill_pecks(p):
-    """Z depths of each peck down to the drill tip."""
+    """Z depths of each peck down to the drill tip (stops one past MAX_PECKS, validate() rejects that)."""
     tip = drill_tip_z(p)
     zs, z, q, n = [], p.z_top, p.drill_peck_first, 0
-    while z > tip + 1e-9 and n < 2000:
+    while z > tip + 1e-9 and n <= MAX_PECKS:
         z = max(z - q, tip)
         zs.append(z)
         q = max(q - p.drill_peck_reduce, p.drill_peck_min)
@@ -262,6 +265,9 @@ def _validate_drill(p):
         e.append('Drill: reentry clearance must be >= 0 and less than minimum peck.')
     if p.drill_dwell < 0:
         e.append('Drill: bottom dwell cannot be negative.')
+    if not e and len(drill_pecks(p)) > MAX_PECKS:
+        # never let a half-drilled hole through: the thread mill would go down into solid stock
+        e.append('Drill: more than {} pecks to reach the tip, check FIRST PECK and MIN. PECK.'.format(MAX_PECKS))
     need = p.z_top - (p.z_bottom - p.tooth_offset)
     if p.drill_depth < need - 1e-9:
         e.append('Drill: full-diameter depth ({}) is shallower than thread mill tip travel ({}).'.format(
@@ -270,6 +276,13 @@ def _validate_drill(p):
         e.append('Drill: hole diameter ({}) does not match drill diameter ({}).'.format(
             _fmt(p.start_diameter), _fmt(p.drill_diameter)))
     return e
+
+
+def thread_r_plane(p, k):
+    """R-plane for the thread mill. Whole turns plus the lead arc can start or end the helix above
+    Z TOP on coarse pitches; then the R-plane goes up to there, so the tool never feeds up from it
+    or rapids down to it at the end of a pass."""
+    return max(p.z_top + p.retract, max(k['z_entry'], k['z_exit']) - p.tooth_offset)
 
 
 def validate(p):
@@ -305,6 +318,8 @@ def validate(p):
         errors.append('Safety Z must be >= Z TOP + approach.')
     if not p.holes:
         errors.append('At least one X/Y position is required.')
+    if p.pitch > 0 and (p.z_top - p.z_bottom) / p.pitch > MAX_TURNS:
+        errors.append('Thread is too long for this pitch (more than {} turns).'.format(MAX_TURNS))
     errors += _validate_drill(p)
     if errors:
         return errors
@@ -317,7 +332,7 @@ def validate(p):
                 _fmt(p.tool_diameter), _fmt(start_d)))
         if final_d <= start_d:
             errors.append('Final thread diameter must be larger than starting hole.')
-        if (final_d - p.tool_diameter) / 2.0 <= 0:
+        if (final_d - p.tool_diameter) / 2.0 < ARC_MIN:
             errors.append('Cutter is too large for this thread.')
         if p.chamfer:
             if p.tooth_offset <= 0:
@@ -340,8 +355,13 @@ def validate(p):
         if final_d >= start_d:
             errors.append('Final root diameter must be smaller than cylinder diameter.')
 
-    if not errors and p.tool_reach > 0:
-        k = plan(p)
+    if errors:
+        return errors
+    k = plan(p)
+    if thread_r_plane(p, k) > p.clearance + 1e-9:
+        errors.append('Safety Z must be at least {}: on this pitch the helix lead starts above Z TOP.'.format(
+            _fmt(thread_r_plane(p, k))))
+    if p.tool_reach > 0:
         reach_needed = p.z_top - (min(k['z_entry'], k['z_exit']) - p.tooth_offset)
         if reach_needed > p.tool_reach + 1e-9:
             errors.append('Insufficient cutter reach: needs {} below Z TOP but reach is {}.'.format(
@@ -611,7 +631,7 @@ def generate(p):
     start_d, final_d, radii, n, feed = k_['start_d'], k_['final_d'], k_['radii'], k_['n'], k_['feed']
     z_h0, turns = k_['z_h0'], k_['turns']
     toff = p.tooth_offset
-    z_approach = p.z_top + p.retract
+    z_approach = thread_r_plane(p, k_)
     msgs = tool_messages(p)
     drilling = p.drill_enabled and p.internal
     u = 'mm' if p.units == 'MM' else 'in'
@@ -647,7 +667,9 @@ def generate(p):
         g.append('(  {}: X{} Y{})'.format(i + 1, _short(hx), _short(hy)))
     g.append('(HEIGHTS:)')
     g.append('(  Z{} safety clearance: rapid XY moves and after tool change)'.format(_short(p.clearance)))
-    g.append('(  Z{} approach R-plane: rapid Z descent target)'.format(_short(z_approach)))
+    g.append('(  Z{} approach R-plane: rapid Z descent target{})'.format(
+        _short(z_approach), ', raised: the helix lead starts above Z TOP'
+        if z_approach > p.z_top + p.retract + 1e-9 else ''))
     g.append('(  Z{} part top face, thread start)'.format(_short(p.z_top)))
     g.append('(  Z{} thread bottom: lowest profile tooth stays at or above here)'.format(_short(p.z_bottom)))
     g.append('(TOOLS: tool Z = tip)')

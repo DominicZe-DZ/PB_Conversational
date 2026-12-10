@@ -38,6 +38,8 @@ HELP.update({
     'stock_y': 'STOCK Y: raw stock Y dimension centered at X0 Y0.',
     'wall_stock': 'WALL STOCK: radial stock left on island wall for finishing pass (0 = skip wall finish).',
     'stepover': 'STEPOVER %: max radial cut per pass as % of cutter Ø (40% typical, 70% max).',
+    'adaptive': ('ADAPTIVE: YES runs light radial passes at OPT. LOAD for deep Z steps; '
+                 'feed is raised for radial chip thinning.'),
     'climb': 'CUT: climb (recommended: G2 outside island) or conventional (G3; for heavy backlash).',
     'entry_feed': 'ENTRY FEED %: feedrate for Z plunge outside stock, step-in moves and wall lead-in/out as % of feed.',
     'tool_diameter': 'CUTTER Ø: ACTUAL measured cutter diameter. Oversized cutter yields undersized island.',
@@ -70,6 +72,7 @@ class ContourPage(PocketPage):
     generate = staticmethod(CG.generate)
     warning = staticmethod(CG.contour_warning)
     label = staticmethod(CG.label)
+    effort = staticmethod(CG.effort)
 
     def _shape_rows(self, g, row, r):
         if self.circular:
@@ -103,6 +106,7 @@ class ContourPage(PocketPage):
             shape = 'FINISH: PATH {} X {} R{}'.format(d(2 * (g['A'] + rt)), d(2 * (g['B'] + rt)), d(g['rc'] + rt))
         nl = len(k['levels']) - (1 if k['finish_floor'] else 0)
         step = (p.z_top - k['z_rough']) / nl
-        rough = '{} LEVELS OF {}  ·  {} OUTSIDE-IN PASS{}\nMAX STEPOVER {}  ·  PLUNGES OUTSIDE STOCK'.format(
-            nl, d(step), k['loops'], 'ES' if k['loops'] > 1 else '', d(k['stepover']))
+        rough = '{} LEVELS OF {}  ·  {} OUTSIDE-IN PASS{}\n{} {}  ·  PLUNGES OUTSIDE STOCK'.format(
+            nl, d(step), k['loops'], 'ES' if k['loops'] > 1 else '',
+            'ADAPTIVE LOAD' if p.adaptive else 'MAX STEPOVER', d(k['stepover']))
         return shape + '\n' + self._finish_text(p, k), rough, self._mill_text(p, k)

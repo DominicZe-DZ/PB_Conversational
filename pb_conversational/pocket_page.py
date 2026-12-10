@@ -16,7 +16,8 @@ from qtpy.QtCore import Qt
 from qtpy.QtWidgets import (QWidget, QHBoxLayout, QVBoxLayout, QGridLayout, QFrame, QLabel, QLineEdit,
                             QComboBox, QPushButton, QTabWidget)
 
-from pocket_gen import PocketParams, PocketError, validate, plan, generate, pocket_warning, label
+from pocket_gen import PocketParams, PocketError, validate, plan, generate, pocket_warning, label, effort
+from effort import NAMES as MATERIALS, effort_text
 from pocket_sketch import PocketSectionSketch, PocketPlanSketch
 from conv_common import ConvPage, STATUS, TOOL_TABLE, LOG, PB_FONT, FONT, PANEL_TABS, ERROR, HELP_TXT, HERE, _num
 
@@ -49,6 +50,10 @@ HELP = {
     'spring_pass': 'SPRING PASS: repeat wall finish pass at zero DOC to clean up tool deflection.',
     'coolant': 'COOLANT: OFF, MIST (M7), or FLOOD (M8).',
     'stepover': 'STEPOVER %: radial stepover per pass as % of cutter Ø (40% typical, 70% max).',
+    'adaptive': ('ADAPTIVE: YES keeps cutter engagement constant (no full-width corners) for deep Z steps '
+                 'with a light radial load; feed is raised for radial chip thinning.'),
+    'opt_load': ('OPT. LOAD %: adaptive radial width of cut as % of cutter Ø '
+                 '(8-10% on small mills, up to 20% in aluminum).'),
     'climb': 'CUT: climb (recommended: G3 inside pocket) or conventional (G2; for heavy backlash).',
     'entry': 'ENTRY: HELIX spirals down at center; RAMP zig-zags along long axis; PLUNGE feeds straight down.',
     'ramp_angle': 'RAMP ANGLE: helix/ramp slope in degrees (2-3 deg for steel, up to 5 deg for aluminum).',
@@ -58,6 +63,8 @@ HELP = {
     'flutes': 'FLUTES: number of flutes (used with FZ and RPM for feedrate).',
     'spindle_rpm': 'SPINDLE RPM.',
     'fz': 'FZ: chip load per flute. Feedrate = FZ x FLUTES x RPM.',
+    'material': ('MATERIAL: workpiece material. Only used to estimate peak cutting power and spindle torque '
+                 '(compare with what your machine is known to handle).'),
 }
 
 
@@ -84,6 +91,7 @@ class PocketPage(ConvPage):
     generate = staticmethod(generate)
     warning = staticmethod(pocket_warning)
     label = staticmethod(label)
+    effort = staticmethod(effort)
 
     def __init__(self, circular, parent=None):
         super(PocketPage, self).__init__(parent)
@@ -193,7 +201,8 @@ class PocketPage(ConvPage):
         # ---- ROUGHING
         w, g = page()
         row(g, 0, 'STEPOVER %', self._edit('stepover', '40'), 'CUT', self._combo('climb', ['CLIMB', 'CONVENTIONAL']))
-        r = self._rough_rows(g, row, 1)
+        row(g, 1, 'ADAPTIVE', self._combo('adaptive', ['NO', 'YES']), 'OPT. LOAD %', self._edit('opt_load', '10'))
+        r = self._rough_rows(g, row, 2)
         self.rough_info = self._lab('')
         self.rough_info.setWordWrap(True)
         g.addWidget(self.rough_info, r, 0, 3, 4)
@@ -209,10 +218,11 @@ class PocketPage(ConvPage):
         row(g, 1, 'CUTTER Ø', self._edit('tool_diameter', '0.000'), 'FLUTES', self._edit('flutes', '3'))
         self.fz_label = self._lab('FZ MM/FLUTE')
         row(g, 2, 'SPINDLE RPM', self._edit('spindle_rpm', '3000'), self.fz_label, self._edit('fz', '0.030'))
+        row(g, 3, 'MATERIAL', self._combo('material', MATERIALS), QLabel(''))
         self.mill_info = self._lab('')
         self.mill_info.setWordWrap(True)
-        g.addWidget(self.mill_info, 3, 0, 3, 4)
-        g.setRowStretch(6, 1)
+        g.addWidget(self.mill_info, 4, 0, 3, 4)
+        g.setRowStretch(7, 1)
         self.ptabs.addTab(w, 'ENDMILL')
 
         free = [self.shape_info, self.rough_info, self.mill_info]
@@ -326,6 +336,8 @@ class PocketPage(ConvPage):
         p.spring_pass = f['spring_pass'].currentIndex() == 1
         p.coolant, p.wcs = f['coolant'].currentText(), f['wcs'].currentText()
         p.stepover = num('stepover') / 100.0
+        p.adaptive = f['adaptive'].currentIndex() == 1
+        p.opt_load = num('opt_load') / 100.0
         p.climb = f['climb'].currentIndex() == 0
         p.entry_feed = num('entry_feed') / 100.0
         self._params_extra(p, num)
@@ -334,6 +346,7 @@ class PocketPage(ConvPage):
         p.flutes = num('flutes', True)
         p.spindle_rpm = num('spindle_rpm')
         p.feed = num('fz') * p.flutes * p.spindle_rpm
+        p.material = f['material'].currentText()
         p.name = f['name'].text().strip()
         p.centers = [(0.0, 0.0)]
         if bad:
@@ -353,6 +366,9 @@ class PocketPage(ConvPage):
     def _refresh(self, *a):
         if self._loading or not hasattr(self, 'summary'):
             return
+        adaptive = self._f['adaptive'].currentIndex() == 1
+        self._f['stepover'].setEnabled(not adaptive)
+        self._f['opt_load'].setEnabled(adaptive)
         self.origin_note.setText(self._origin_text())
         try:
             p = self._params(strict=False)
@@ -362,6 +378,12 @@ class PocketPage(ConvPage):
             self._warn(self.summary, str(e))
             return
         errs = self.validate(p)
+        k = None
+        if not errs:
+            try:
+                k = self.plan(p)
+            except self.Error as e:
+                errs = [str(e)]
         problem = errs[0] if errs else None
         self.section.set_params(p if not errs else None, problem)
         self.plan_view.set_params(p if not errs else None, problem)
@@ -371,7 +393,6 @@ class PocketPage(ConvPage):
             self.mill_info.setText('')
             self._warn(self.summary, problem)
             return
-        k = self.plan(p)
         shape, rough, mill = self._texts(p, k)
         self.shape_info.setText(shape)
         self.shape_info.setStyleSheet(FONT)
@@ -399,10 +420,11 @@ class PocketPage(ConvPage):
 
     def _mill_text(self, p, k):
         fd = 1 if self._inch() else 0
-        return '{}  ·  F {:.{d}f}  ·  F ENTRY {:.{d}f}{}'.format(
-            self._vc(p.tool_diameter, p.spindle_rpm), k['feed'], k['feed_entry'],
+        return '{}  ·  F {:.{d}f}{}  ·  F ENTRY {:.{d}f}{}'.format(
+            self._vc(p.tool_diameter, p.spindle_rpm), k['feed'],
+            '  ·  THINNING X{:.2f}'.format(k['feed'] / p.feed) if p.adaptive else '', k['feed_entry'],
             '\nF FINISH {:.{d}f} (TOOL CENTER)'.format(k['feed_finish'], d=fd)
-            if self.circular and k['finish_wall'] else '', d=fd)
+            if self.circular and k['finish_wall'] else '', d=fd) + '\n' + effort_text(p, self.effort(p, k))
 
     def _texts(self, p, k):
         g = k['g']
@@ -419,10 +441,13 @@ class PocketPage(ConvPage):
         ent = k['entry']
         ent_txt = {'HELIX': 'HELIX Ø{}'.format(d(2 * ent['r'])), 'RAMP': 'RAMP {}'.format(d(2 * ent['s'])),
                    'PLUNGE': 'PLUNGE'}[ent['kind']]
-        how = 'SPIRAL' if self.circular else '{} PASSES{}'.format(
-            k['loops'], ' + CENTER SLOT' if g.get('s_len', 0) > 1e-9 else '')
-        rough = '{} LEVELS OF {}  ·  STEPOVER {}\nENTRY: {}  ·  {}'.format(
-            nl, d(step), d(k['stepover']), ent_txt, how)
+        if p.adaptive:
+            how = 'ADAPTIVE SPIRAL' if self.circular else 'ADAPTIVE + {} CORNER PASSES'.format(k['loops'])
+        else:
+            how = 'SPIRAL' if self.circular else '{} PASSES{}'.format(
+                k['loops'], ' + CENTER SLOT' if g.get('s_len', 0) > 1e-9 else '')
+        rough = '{} LEVELS OF {}  ·  {} {}\nENTRY: {}  ·  {}'.format(
+            nl, d(step), 'ADAPTIVE LOAD' if p.adaptive else 'STEPOVER', d(k['stepover']), ent_txt, how)
         return shape + '\n' + self._finish_text(p, k), rough, self._mill_text(p, k)
 
     def on_post(self):

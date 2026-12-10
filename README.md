@@ -15,14 +15,15 @@ I built this for my own shop machines because I got tired of firing up full CAM 
 ## What's included
 
 - **CONVERSATIONAL > HOLE OPS**
-  - **INT. THREAD**: optional peck drilling (full retract to the R-plane on each peck) and internal thread milling for metric (M1.6 to M64) or UNC/UNF (#0 to 2") threads across an X/Y coordinate table.
-  - **EXT. THREAD**: external thread milling on a cylinder centered at X/Y.
+  - **INT. THREAD**: optional peck drilling (full retract to the R-plane on each peck) and internal thread milling for metric (M1.6 to M64) or UNC/UNF (#0 to 2") threads across an X/Y coordinate table, with edge-referred `LEAD FEED %` on lead-in/out arcs.
+  - **EXT. THREAD**: external thread milling on a cylinder centered at X/Y, with helical lead-in/out matched to the thread lead angle.
 - **CONVERSATIONAL > POCKETS**
-  - **RECT. POCKET**: rectangular pocket centered at `X0 Y0`, with corner radius, rotation angle, multi-pass roughing, helical or ramp entry, and wall/floor finishing passes.
-  - **CIRC. POCKET**: circular pocket centered at `X0 Y0`.
+  - **RECT. POCKET**: rectangular pocket centered at `X0 Y0`, with corner radius, rotation angle, multi-pass roughing (with tangent S-curve step-overs), helical or ramp entry, optional adaptive (constant-engagement) roughing, and wall/floor finishing passes.
+  - **CIRC. POCKET**: circular pocket centered at `X0 Y0`, with spiral roughing (standard or adaptive) and wall/floor finishing passes.
 - **CONVERSATIONAL > PERIMETER**
-  - **RECT. CONTOUR**: external contouring leaving a rectangular island (with corner radius and rotation angle) centered at `X0 Y0`, plunging outside the stock.
+  - **RECT. CONTOUR**: external contouring leaving a rectangular island (with corner radius and rotation angle) centered at `X0 Y0`, plunging outside the stock, with optional `ADAPTIVE` load control.
   - **CIRC. CONTOUR**: external contouring leaving a circular island centered at `X0 Y0`.
+  - Pockets and contours show the estimated peak cutting power, spindle torque and removal rate for the selected `MATERIAL`, so you can check a program against what your machine is known to handle.
 - **SETTINGS**
   - **BACKLASH COMPENSATION**: adjust `BACKLASH` per axis directly from the UI without manually editing the `.ini` file, plus a dial-indicator measurement helper.
 
@@ -40,10 +41,10 @@ I built this for my own shop machines because I got tired of firing up full CAM 
 
 ### Option A: Single `.run` package
 
-Copy `dist/pb_conversational_1.5.1.run` to your LinuxCNC machine and run:
+Copy `dist/pb_conversational_1.6.0.run` to your LinuxCNC machine and run:
 
 ```bash
-bash pb_conversational_1.5.1.run
+bash pb_conversational_1.6.0.run
 ```
 
 The installer scans `~/linuxcnc/configs` for Probe Basic mill configurations (if there are several, it asks which one you want) and sets everything up. Restart Probe Basic when finished.
@@ -51,11 +52,11 @@ The installer scans `~/linuxcnc/configs` for Probe Basic mill configurations (if
 Other commands:
 
 ```bash
-bash pb_conversational_1.5.1.run install /path/to/your_machine.ini
-bash pb_conversational_1.5.1.run install --set-aside-templates   # hides empty example USER tabs
-bash pb_conversational_1.5.1.run status  [/path/to/your_machine.ini]
-bash pb_conversational_1.5.1.run uninstall [/path/to/your_machine.ini]
-bash pb_conversational_1.5.1.run --extract [FOLDER]              # extract files only
+bash pb_conversational_1.6.0.run install /path/to/your_machine.ini
+bash pb_conversational_1.6.0.run install --set-aside-templates   # hides empty example USER tabs
+bash pb_conversational_1.6.0.run status  [/path/to/your_machine.ini]
+bash pb_conversational_1.6.0.run uninstall [/path/to/your_machine.ini]
+bash pb_conversational_1.6.0.run --extract [FOLDER]              # extract files only
 ```
 
 ### Option B: From a git checkout
@@ -117,6 +118,7 @@ PB_Conversational/
 │   ├── pocket_sketch.py              # Pocket and contour schematic sketch
 │   ├── contour_gen.py                # Rectangular/circular island contour G-code generator
 │   ├── contour_page.py               # Contour screens
+│   ├── effort.py                     # Peak cutting power/torque estimate (pockets and contours)
 │   ├── backlash.py                   # Backlash compensation screen
 │   ├── backlash_ini.py               # Safe .ini BACKLASH reader/writer
 │   └── logo_dz_oscuro.png            # Logo
@@ -124,7 +126,7 @@ PB_Conversational/
 │   ├── pb_conversational_installer.py
 │   └── build_package.py
 ├── dist/
-│   └── pb_conversational_1.5.1.run
+│   └── pb_conversational_1.6.0.run
 ├── docs/
 │   ├── ARCHITECTURE.md
 │   ├── BACKLASH_COMPENSATION.md
@@ -140,7 +142,7 @@ PB_Conversational/
 
 If you want to dig into how the G-code math, runtime tab docking, or `.ini` parser work under the hood:
 
-- [Shop guide to the conversational operations](docs/OPERATIONS.md): machining notes on thread milling (climb direction, decreasing pass depth, tool-center feed compensation, BB cutters), pockets, and island contours.
+- [Shop guide to the conversational operations](docs/OPERATIONS.md): machining notes on thread milling (climb direction, decreasing pass depth, edge-referred lead-in feed, BB cutters), pockets, adaptive roughing, island contours, and the Kienzle cutting effort estimate.
 - [How it hooks into Probe Basic and LinuxCNC](docs/PROBE_BASIC_INTEGRATION.md): `USER_TABS_PATH` pitfalls, runtime docking into Probe Basic's tabs, Tool Table (`tool.tbl`) lookup, and PyQt5/PySide6 (`qtpy`) compatibility.
 - [Backlash compensation panel](docs/BACKLASH_COMPENSATION.md): reading/writing `[JOINT_n] BACKLASH`, automatic `.ini` backups, Mesa/stepgen `STEPGEN_MAXACCEL` headroom warning, and measuring lost motion with a dial indicator.
 - [How the installer works](docs/INSTALLER_AND_FILES.md): what `install` and `uninstall` touch on disk and how the `.ini` backup/restore works.

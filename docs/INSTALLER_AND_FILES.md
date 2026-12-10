@@ -4,13 +4,13 @@ I hate installers that scatter files across system directories or silently rewri
 
 ## The `.run` single-file package
 
-`installer/build_package.py` packs `pb_conversational/`, `installer/pb_conversational_installer.py`, `README.md`, and `LICENSE` into a `.tar.gz` archive (stripping out `__pycache__`, `.pyc`, and any local `last_*.json` / `ultimos_*.json` files) and appends it in base64 at the end of a short bash header to produce `dist/pb_conversational_1.5.0.run`.
+`installer/build_package.py` packs `pb_conversational/`, `installer/pb_conversational_installer.py`, `README.md`, and `LICENSE` into a `.tar.gz` archive (stripping out `__pycache__`, `.pyc`, and any local `last_*.json` / `ultimos_*.json` files) and appends it in base64 at the end of a short bash header to produce `dist/pb_conversational_1.6.0.run`.
 
-When you run `bash pb_conversational_1.5.0.run` on the machine:
+When you run `bash pb_conversational_1.6.0.run` on the machine:
 - It checks that `python3` is present (already there on any Probe Basic install), unpacks the archive into a `mktemp -d` folder that is automatically cleaned up on exit, and hands control to `pb_conversational_installer.py`.
 - If you just want to inspect the source files without touching any config, run:
   ```bash
-  bash pb_conversational_1.5.0.run --extract
+  bash pb_conversational_1.6.0.run --extract
   ```
 
 ## What happens during `install`
@@ -35,7 +35,7 @@ Once an `.ini` is selected:
 
 ## What happens during `uninstall`
 
-Running `bash pb_conversational_1.5.0.run uninstall` (or invoking the saved `pb_conversational_installer.py uninstall` inside `.pb_conversational/`) reads `install_log.json` and reverses the installation:
+Running `bash pb_conversational_1.6.0.run uninstall` (or invoking the saved `pb_conversational_installer.py uninstall` inside `.pb_conversational/`) reads `install_log.json` and reverses the installation:
 
 - Deletes `user_tabs/pb_conversational/` (unless you have a second `.ini` in the same config folder that still has `PB_Conversational` installed and shares that `user_tabs/` directory).
 - Moves any stashed folders in `moved_tabs/` (`template_main`, etc.) back into `user_tabs/`, and removes `user_tabs/` only if the installer created it and it's now empty.

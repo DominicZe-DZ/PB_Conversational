@@ -17,13 +17,18 @@ Strategy:
     radius shrinks from one loop to the next.
   - Wall finishing uses tangential lead-in / lead-out arcs at entry feed referred to the cutting
     edge (same rule as pocket_gen.lead_feed).
+  - ADAPTIVE = YES: around a convex island the loops are already constant-engagement (one stepover
+    apart, convex corners only lower the engagement), so adaptive just runs them at OPT. LOAD with
+    the chip thinning feed, for deep Z steps.
 """
 
 import math
 
 from thread_mill_gen import _short
-from pocket_gen import (PocketParams, EPS, STEPOVER_MAX, _even, _line, _arc, rect_loop,
-                        emit_moves, program_start, program_end, lead_feed, step_s)
+import effort as EF
+from pocket_gen import (PocketParams, EPS, STEPOVER_MAX, ADAPTIVE_MIN, ADAPTIVE_MAX, FLOOR_STEPOVER, PREVIEW_LOAD,
+                        _even, _line, _arc, rect_loop, emit_moves, program_start, program_end, lead_feed, step_s,
+                        chip_thinning, size_limits)
 
 GAP = 0.25                 # tool plunges 25% of cutter diameter outside stock
 
@@ -71,6 +76,11 @@ def dist_to_island(p, g, x, y):
     return math.sqrt(ax * ax + ay * ay) + min(max(qx, qy), 0.0) - g['rc']
 
 
+def stepover(p):
+    """Radial step between roughing loops (OPT. LOAD in adaptive mode)."""
+    return (p.opt_load if p.adaptive else p.stepover) * p.tool_diameter
+
+
 def geometry(p):
     rt = p.tool_diameter / 2.0
     sw = p.wall_stock
@@ -82,14 +92,15 @@ def geometry(p):
         g.update(A=p.length / 2.0, B=p.width / 2.0, rc=p.corner_radius, ang=math.radians(p.angle))
     hx, hy = p.stock_x / 2.0, p.stock_y / 2.0
     g['d_max'] = max(dist_to_island(p, g, sx * hx, sy * hy) for sx in (1, -1) for sy in (1, -1))
-    so = p.stepover * p.tool_diameter
+    so = stepover(p)
     g['o_max'] = max(g['d_max'] + rt - so, g['o_rough'])
     return g
 
 
-def offsets(p, g):
-    so = p.stepover * p.tool_diameter
-    span = g['o_max'] - g['o_rough']
+def offsets(p, g, so=None):
+    so = so or stepover(p)
+    o_max = max(g['d_max'] + g['rt'] - so, g['o_rough'])
+    span = o_max - g['o_rough']
     n = _even(span, so) if span > EPS else 0
     return [g['o_rough'] + span * (n - i) / n for i in range(n)] + [g['o_rough']]
 
@@ -142,10 +153,14 @@ def validate(p):
         e.append('Finishing stock cannot be negative.')
     if p.depth > 0 and p.floor_stock >= p.depth:
         e.append('Floor stock must be less than total depth.')
+    e += size_limits(p, max(p.stock_x, p.stock_y))
     if p.tool_diameter > 0 and p.wall_stock >= rt:
         e.append('Wall stock must be less than cutter radius ({} {}).'.format(_short(rt), u))
     if not (0.05 - EPS <= p.stepover <= STEPOVER_MAX + EPS):
         e.append('Stepover must be between 5% and {}% of cutter diameter.'.format(int(STEPOVER_MAX * 100)))
+    if p.adaptive and not (ADAPTIVE_MIN - EPS <= p.opt_load <= ADAPTIVE_MAX + EPS):
+        e.append('Optimal load must be between {}% and {}% of cutter diameter.'.format(
+            int(ADAPTIVE_MIN * 100), int(ADAPTIVE_MAX * 100)))
     if not (0 < p.entry_feed <= 1.0 + EPS):
         e.append('Entry feed must be between 1% and 100%.')
     if p.retract < 0:
@@ -160,7 +175,11 @@ def contour_warning(p):
     if validate(p):
         return None
     w = []
-    if p.step_down > p.tool_diameter + 1e-9:
+    if p.adaptive:
+        if p.step_down > p.tool_diameter + EPS:
+            w.append('adaptive step Z ({}) over cutter diameter: check spindle power, flute length and stickout'.format(
+                _short(p.step_down)))
+    elif p.step_down > p.tool_diameter + 1e-9:
         w.append('step Z ({}) exceeds cutter diameter: heavy roughing cut'.format(_short(p.step_down)))
     g = geometry(p)
     if g['d_max'] <= g['sw'] + 1e-9:
@@ -196,7 +215,7 @@ def _roughing_loops(p, g, offs, ccw, base):
             m.extend(_loop(p, g, o, ccw, 'cut', what, side=side))
             if nxt is not None:
                 a, b = side * (base + o), -side * (base + nxt)
-                m.append(_arc(ccw, b, 0.0, None, (a + b) / 2.0, 0.0, 'entry',
+                m.append(_arc(ccw, b, 0.0, None, (a + b) / 2.0, 0.0, 'step',
                               'pass {} of {}: tangential half-turn step-in'.format(j + 2, len(offs))))
                 side = -side
             elif side < 0:
@@ -207,7 +226,7 @@ def _roughing_loops(p, g, offs, ccw, base):
         m.extend(_loop(p, g, o, ccw, 'cut', what, stop))
         if nxt is not None:
             if stop:
-                m.extend(step_s(base + o, base + nxt, ccw, 'entry', 'pass {} of {}'.format(j + 2, len(offs))))
+                m.extend(step_s(base + o, base + nxt, ccw, 'step', 'pass {} of {}'.format(j + 2, len(offs))))
             else:
                 m.append(_line(base + nxt, 0.0, None, 'entry',
                                'pass {} of {}: step inward toward island'.format(j + 2, len(offs))))
@@ -232,7 +251,7 @@ def plan(p):
     g = geometry(p)
     rt = g['rt']
     ccw = not p.climb                            # outside climb milling with M3 = CW (G2)
-    so = p.stepover * p.tool_diameter
+    so = stepover(p)
     z_bottom = p.z_bottom()
     z_rough = z_bottom + p.floor_stock
     nz = _even(p.z_top - z_rough, p.step_down)
@@ -242,7 +261,7 @@ def plan(p):
     if finish_floor:
         levels.append(z_bottom)
     finish_wall = p.wall_stock > EPS
-    feed = p.feed
+    feed = p.feed * chip_thinning(p.opt_load) if p.adaptive else p.feed
     feed_entry = p.feed * p.entry_feed
     feed_finish = p.feed * g['r_fin'] / g['R'] if p.circular else p.feed
     base = g['R'] if p.circular else g['A']
@@ -254,18 +273,68 @@ def plan(p):
     for i, z in enumerate(levels):
         floor = finish_floor and i == len(levels) - 1
         lvl = '{} of {}'.format(i + 1, n_rough) if not floor else 'floor finish'
+        lv_offs = offsets(p, g, FLOOR_STEPOVER * p.tool_diameter) if p.adaptive and floor else offs
         moves.append(_line(xs, 0.0, z, 'entry', 'level {}: plunge outside stock'.format(lvl)))
-        moves.append(_line(base + offs[0], 0.0, None, 'entry',
-                           'pass 1 of {}: step inward toward island'.format(len(offs))))
-        moves.extend(_roughing_loops(p, g, offs, ccw, base))
-        moves.append(_line(xs, 0.0, None, 'cut', 'retract outside stock through cleared area'))
+        moves.append(_line(base + lv_offs[0], 0.0, None, 'entry',
+                           'pass 1 of {}: step inward toward island'.format(len(lv_offs))))
+        lv = _roughing_loops(p, g, lv_offs, ccw, base)
+        if p.adaptive and floor:
+            lv = [dict(mv, f='floor') if mv['f'] == 'cut' else mv for mv in lv]
+        moves.extend(lv)
+        if i < len(levels) - 1 or not finish_wall:
+            # the wall finish starts right here at the bottom, no need to go out and come back
+            moves.append(_line(xs, 0.0, None, 'cut', 'retract outside stock through cleared area'))
     fin = _finish_moves(p, g, ccw, z_bottom) if finish_wall else []
     moves.extend(fin)
+    preview = None
+    if p.adaptive:
+        # plan sketch: same loops drawn at PREVIEW_LOAD spacing (adaptive loops are too dense to read)
+        pv = offsets(p, g, PREVIEW_LOAD * p.tool_diameter)
+        preview = [_line(base + pv[0], 0.0, None, 'entry', 'step in')]
+        preview += _roughing_loops(p, g, pv, ccw, base)
+        preview += fin
     return {'g': g, 'rt': rt, 'entry': {'kind': 'OUTSIDE'}, 'ccw': ccw, 'stepover': so, 'levels': levels,
             'z_rough': z_rough, 'z_bottom': z_bottom, 'finish_floor': finish_floor, 'finish_wall': finish_wall,
             'feed': feed, 'feed_entry': feed_entry, 'feed_finish': feed_finish, 'loops': len(offs),
             'feed_lead': lead_feed(p, rt, rt),
-            'offsets': offs, 'start': (xs, 0.0), 'moves': moves}
+            'offsets': offs, 'start': (xs, 0.0), 'moves': moves, 'preview': preview}
+
+
+def effort(p, k):
+    """Peak cutting load of plan k: power, torque, removal rate and where it happens (effort.py)."""
+    g = k['g']
+    L = EF.Load(p)
+    nl = len(k['levels']) - (1 if k['finish_floor'] else 0)
+    ap = (p.z_top - k['z_rough']) / nl
+    ca, sa = math.cos(g['ang']), math.sin(g['ang'])
+    hx, hy = p.stock_x / 2.0, p.stock_y / 2.0
+
+    def stock(x, y):
+        return abs(x * ca - y * sa) <= hx and abs(x * sa + y * ca) <= hy
+
+    if p.circular:
+        def shape(o):
+            return (g['R'] + o,) * 3
+
+        def island(x, y):
+            return math.hypot(x, y) - g['R']
+    else:
+        def shape(o):
+            return g['A'] + o, g['B'] + o, g['rc'] + o
+
+        def island(x, y):
+            return EF.sd_rrect(x, y, g['A'], g['B'], g['rc'])
+    ex, ey = island_extent(p)
+
+    def fits(d):
+        return ex + d <= hx and ey + d <= hy
+    EF.contour_loops(L, k['offsets'], shape, island, stock, fits, k['ccw'], ap, k['feed'],
+                     'adaptive passes' if p.adaptive else 'roughing passes')
+    if k['finish_floor']:
+        offs = offsets(p, g, FLOOR_STEPOVER * p.tool_diameter) if p.adaptive else k['offsets']
+        EF.contour_loops(L, offs, shape, island, stock, fits, k['ccw'], p.floor_stock,
+                         p.feed if p.adaptive else k['feed'], 'floor level')
+    return L.peak
 
 
 def generate(p):
@@ -312,25 +381,39 @@ def generate(p):
         ', leaving {} {} floor stock'.format(_short(p.floor_stock), u) if k['finish_floor'] else ''))
     out.append('(  plunges outside stock per level and feeds inward: {} pass{} outside-in)'.format(
         k['loops'], 'es' if k['loops'] > 1 else ''))
-    out.append('(  {} milling - {}, max stepover {} {} - {}% of D)'.format(
-        climb, arc_dir, _short(k['stepover']), u, _short(p.stepover * 100)))
+    if p.adaptive:
+        out.append('(  ADAPTIVE roughing, {} milling - {}: optimal load {} {} - {}% of D)'.format(
+            climb, arc_dir, _short(k['stepover']), u, _short(p.opt_load * 100)))
+    else:
+        out.append('(  {} milling - {}, max stepover {} {} - {}% of D)'.format(
+            climb, arc_dir, _short(k['stepover']), u, _short(p.stepover * 100)))
     if k['finish_wall']:
         out.append('(  wall stock {} {}; full-depth wall finish{})'.format(
             _short(p.wall_stock), u, ' with spring pass' if p.spring_pass else ''))
     else:
         out.append('(  no wall stock: roughing cuts to final wall)')
     if k['finish_floor']:
-        out.append('(  floor finish: repeat path at Z{})'.format(_short(k['z_bottom'])))
+        if p.adaptive:
+            out.append('(  floor finish at Z{}: offset loops at {}% of D, plain FZ feed F{})'.format(
+                _short(k['z_bottom']), _short(FLOOR_STEPOVER * 100), _short(p.feed)))
+        else:
+            out.append('(  floor finish: repeat path at Z{})'.format(_short(k['z_bottom'])))
     out.append('(FEEDS: roughing F{}, entry F{}{})'.format(
         _short(k['feed']), _short(k['feed_entry']),
         ', finish F{} at tool center'.format(_short(k['feed_finish'])) if k['finish_wall'] and p.circular
         else (', finish F{}'.format(_short(k['feed_finish'])) if k['finish_wall'] else '')))
+    if p.adaptive:
+        out.append('(  adaptive F{} = F{} x {} radial chip thinning)'.format(
+            _short(k['feed']), _short(p.feed), _short(round(chip_thinning(p.opt_load), 2))))
     if k['finish_wall']:
         out.append('(  wall lead-in/out F{}: entry feed at the cutting edge)'.format(_short(k['feed_lead'])))
+    out.extend(EF.effort_comment(p, effort(p, k)))
     program_start(out, p, 'CONTOURING: {}'.format(label(p)))
-    feeds = {'entry': k['feed_entry'], 'cut': k['feed'], 'finish': k['feed_finish'], 'lead': k['feed_lead']}
-    feed_txt = {'entry': 'entry feed', 'cut': 'roughing feed', 'finish': 'finishing feed',
-                'lead': 'lead-in/out feed'}
+    feeds = {'entry': k['feed_entry'], 'cut': k['feed'], 'finish': k['feed_finish'], 'lead': k['feed_lead'],
+             'floor': p.feed, 'step': k['feed_entry']}
+    feed_txt = {'entry': 'entry feed', 'cut': 'adaptive feed' if p.adaptive else 'roughing feed',
+                'finish': 'finishing feed', 'lead': 'lead-in/out feed', 'floor': 'floor finish feed',
+                'step': 'entry feed'}
     emit_moves(out, p, k, 0.0, 0.0, g['ang'], feeds, feed_txt, 'rapid outside stock to plunge point')
     program_end(out, p)
     return out

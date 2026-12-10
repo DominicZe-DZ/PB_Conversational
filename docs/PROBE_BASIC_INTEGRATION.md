@@ -33,8 +33,8 @@ When `UserTab` in `pb_conversational.py` initializes, it schedules `_dock()` via
 | Probe Basic Area | Stock Probe Basic | With `PB_Conversational` |
 |---|---|---|
 | `CONVERSATIONAL > HOLE OPS` | Empty `THREAD MILL` tab | `THREAD MILL` becomes **INT. THREAD** (Internal Thread + Peck Drill), and **EXT. THREAD** is inserted right next to it |
-| `CONVERSATIONAL > POCKETS` | 8 empty, untitled tabs | Tabs 1 & 2 become **RECT. POCKET** and **CIRC. POCKET**; empty tabs 3–8 are hidden |
-| `CONVERSATIONAL > PERIMETER` | 8 empty, untitled tabs | Tabs 1 & 2 become **RECT. CONTOUR** and **CIRC. CONTOUR**; empty tabs 3–8 are hidden |
+| `CONVERSATIONAL > POCKETS` | 8 empty, untitled tabs | Tabs 1 & 2 become **RECT. POCKET** and **CIRC. POCKET**; empty tabs 3-8 are hidden |
+| `CONVERSATIONAL > PERIMETER` | 8 empty, untitled tabs | Tabs 1 & 2 become **RECT. CONTOUR** and **CIRC. CONTOUR**; empty tabs 3-8 are hidden |
 | `CONVERSATIONAL > MISC` | Empty | Left untouched for your own widgets |
 | `SETTINGS` | Left frame (`widget_59`) is empty | Populated with the **BACKLASH COMPENSATION** panel and dial-indicator guide |
 

@@ -78,12 +78,12 @@ def _origin(qp, o):
 def _paths(qp, p, k, P):
     colors = {'entry': (ENTRY, 1.6, Qt.SolidLine), 'cut': (PATH, 1.0, Qt.SolidLine),
               'finish': (INK, 1.3, Qt.DashLine)}
-    samples = sample_paths(p, k)
+    samples = sample_paths(p, dict(k, moves=k['preview']) if k.get('preview') else k)
     for kind in ('cut', 'finish', 'entry'):
         col, w, st = colors[kind]
         qp.setPen(_pen(col, w, st))
         for f, pts in samples:
-            if (f if f != 'lead' else 'finish') != kind:
+            if {'lead': 'finish', 'link': None, 'corner': 'cut', 'floor': 'cut', 'step': 'cut'}.get(f, f) != kind:
                 continue
             path = QPainterPath()
             for i, (x, y, z) in enumerate(pts):
@@ -311,7 +311,11 @@ class PocketPlanSketch(_PocketBase):
 
         _bebas(qp, 15)
         qp.setPen(_pen(INK))
-        how = 'SPIRAL' if p.circular else '{} PASSES{}'.format(k['loops'], ' + SLOT' if g.get('s_len', 0) > 1e-9 else '')
+        if getattr(p, 'adaptive', False):
+            how = 'ADAPTIVE'
+        else:
+            how = 'SPIRAL' if p.circular else '{} PASSES{}'.format(
+                k['loops'], ' + SLOT' if g.get('s_len', 0) > 1e-9 else '')
         txt = '{}  ·  {}  ·  {}'.format('G3' if k['ccw'] else 'G2',
                                         'CLIMB' if p.climb else 'CONVENTIONAL', how)
         qp.drawText(QRectF(0, self.height() - text_h, self.width(), text_h), Qt.AlignCenter, txt)
